@@ -61,6 +61,8 @@ class BlockManager:
         h = -1
         cache_miss = False
         for i in range(seq.num_blocks):
+            # 如果两个 sequence 具有相同的 prefix 那他们可能公用相同的 block
+            # 使用了滚动 hash，即使当前 block 的 ids 相同但 prefix 不同也会得到不同的 hash
             token_ids = seq.block(i)
             h = self.compute_hash(token_ids, h) if len(token_ids) == self.block_size else -1
             block_id = self.hash_to_block_id.get(h, -1)
@@ -70,6 +72,13 @@ class BlockManager:
                 block_id = self.free_block_ids[0]
                 block = self._allocate_block(block_id)
             else:
+                # deallocate 的时候只是处理了 used_block_ids 和 free_block_ids
+                # 并没有清理 hash_to_block_id ，方便相同的 prefix 进来的时候不再需要重算 kv cache
+                # 即，我找到了对应的 block，这个 block 对应的物理 kvcache 里的数据可以直接复用
+                # 但当前的 block 可能正在使用，也可能是空闲的
+
+                # 下面这行代码是是否 cache_miss 的区别，记录了 num_cached_tokens 之后推理的时候就不会重复
+                # 计算了
                 seq.num_cached_tokens += self.block_size
                 if block_id in self.used_block_ids:
                     block = self.blocks[block_id]
@@ -91,6 +100,8 @@ class BlockManager:
         seq.block_table.clear()
 
     def can_append(self, seq: Sequence) -> bool:
+        # 关键在于：序列生成和prompt总计N个token，实际上kvcache只有N-1个token
+        # 第N个token是logits sampler出来的，没有kvcache
         return len(self.free_block_ids) >= (len(seq) % self.block_size == 1)
 
     def may_append(self, seq: Sequence):
@@ -102,6 +113,8 @@ class BlockManager:
             self._allocate_block(block_id)
             block_table.append(block_id)
         elif len(seq) % self.block_size == 0:
+            # hash == -1 是因为 allocate 的时候，len(token_ids) < self.block_size 的时候 h = -1
+            # 可以理解为 block 填满的时候才会计算 hash
             assert last_block.hash == -1
             token_ids = seq.block(seq.num_blocks-1)
             prefix = self.blocks[block_table[-2]].hash if len(block_table) > 1 else -1

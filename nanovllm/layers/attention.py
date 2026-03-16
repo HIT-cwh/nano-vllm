@@ -60,7 +60,10 @@ class Attention(nn.Module):
         context = get_context()
         k_cache, v_cache = self.k_cache, self.v_cache
         if k_cache.numel() and v_cache.numel():
+            # k v 的 shape，prefill 阶段是多个 prefill 序列拼一起的长度
+            # decode 是 decode batch size
             store_kvcache(k, v, k_cache, v_cache, context.slot_mapping)
+            # breakpoint()
         if context.is_prefill:
             if context.block_tables is not None:    # prefix cache
                 k, v = k_cache, v_cache
@@ -69,7 +72,12 @@ class Attention(nn.Module):
                                        max_seqlen_k=context.max_seqlen_k, cu_seqlens_k=context.cu_seqlens_k,
                                        softmax_scale=self.scale, causal=True, block_table=context.block_tables)
         else:    # decode
+            # 这里的 k_cache shape 是 (num_kvcache_blocks, block_size, num_kv_heads, head_dim)
+            # 传入 block_tables 用来找到用于计算的 kvcache
+            # model_runner 里 prepare_block_tables 会对不同序列不等长的 block_tables 做 pad
             o = flash_attn_with_kvcache(q.unsqueeze(1), k_cache, v_cache,
                                         cache_seqlens=context.context_lens, block_table=context.block_tables, 
                                         softmax_scale=self.scale, causal=True)
+            print(q.unsqueeze(1).shape, k_cache.shape, context.context_lens)
+        # print(context.block_tables)
         return o
